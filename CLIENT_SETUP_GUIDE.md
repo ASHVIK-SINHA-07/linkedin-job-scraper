@@ -251,12 +251,10 @@ You'll see a progress bar:
 
 ```
 🚀 Starting LinkedIn job scraper...
-🌐 Checking internet connection...
-✅ Internet connection OK
 
 Scraping jobs: |████████████████████| 50/50 (100%) [0:00:45<0:00:00]
 
-✅ Successfully scraped 47 jobs
+Scraped 47 jobs
 ✅ CSV saved to: C:\Users\YourName\Downloads\job_results\linkedin_jobs_Product_Manager_New_York_20260203_143052.csv
 ```
 
@@ -834,8 +832,6 @@ This confirms the script is running correctly and shows where files will be save
 ### 3.8 Progress Bar
 
 ```
-🌐 Checking internet connection...
-✅ Internet connection OK
 
 Scraping jobs: |████████████████████| 100/100 (100%) [0:00:45<0:00:00]
 ```
@@ -845,7 +841,7 @@ Just wait while the magic happens! ✨
 ### 3.9 Completion
 
 ```
-✅ Successfully scraped 97 jobs
+Scraped 97 jobs
 ✅ Removed 3 duplicate listings
 ✅ CSV saved to: /Users/yourname/Downloads/job_results/linkedin_jobs_Product_Manager_San_Francisco_20260203_143052.csv
 ✅ Execution time: 0 min 45 sec
@@ -947,7 +943,7 @@ The `config.json` file is in the same folder as the main script:
 | `max_jobs_limit` | Maximum jobs allowed per run | 500 |
 | `output_folder` | Name of output folder | "job_results" |
 | `delay_between_requests` | Seconds between requests (prevents blocking) | 2.5-5 |
-| `max_retries` | How many times to retry failed requests | 3 |
+| `max_retries` | Maximum HTTP attempts per page fetch | 3 |
 | `timeout_seconds` | How long to wait for a response | 30 |
 | `save_to_downloads` | Save to Downloads folder (true) or script folder (false) | true |
 | `export_json` | Also save as JSON by default | false |
@@ -973,7 +969,10 @@ If you're in San Francisco looking for remote jobs:
 
 ## Scheduling Automatic Runs
 
-Want the scraper to run automatically every week? Here's how!
+Use `--auto --title "Python Developer"` to run without prompts. Replace the
+example title with your search. Location, job count, and JSON export use the
+defaults in `config.json` unless you supply overrides. In each scheduler, use
+the full path to the Python interpreter where you installed the dependencies.
 
 ### Windows: Task Scheduler
 
@@ -990,8 +989,8 @@ Want the scraper to run automatically every week? Here's how!
 
 5. **Action**: Select "Start a program"
 
-6. **Program/script**: Browse to your `.bat` file
-   - Example: `C:\Users\YourName\Desktop\Run Job Scraper.bat`
+6. **Program/script**: Browse to your `python.exe`.
+   - **Add arguments**: `"C:\Users\YourName\Documents\linkedin-job-scraper\linkedin_job_scraper.py" --auto --title "Python Developer"`
 
 7. **Finish**: Check "Open Properties dialog" and click Finish
 
@@ -1014,7 +1013,7 @@ Now the scraper will run automatically every Monday at 9 AM!
 
 4. Add this line (runs every Monday at 9 AM):
    ```
-   0 9 * * 1 cd ~/Documents/linkedin-job-scraper && /usr/bin/python3 linkedin_job_scraper.py --auto
+   0 9 * * 1 /path/to/python3 "$HOME/Documents/linkedin-job-scraper/linkedin_job_scraper.py" --auto --title "Python Developer"
    ```
 
    > 📝 **Cron format**: `minute hour day month weekday command`
@@ -1036,8 +1035,7 @@ Now the scraper will run automatically every Monday at 9 AM!
 
 4. Enter:
    ```bash
-   cd ~/Documents/linkedin-job-scraper
-   /usr/bin/python3 linkedin_job_scraper.py
+   /path/to/python3 "$HOME/Documents/linkedin-job-scraper/linkedin_job_scraper.py" --auto --title "Python Developer"
    ```
 
 5. File → Save as "LinkedIn Job Scraper"
@@ -1053,7 +1051,7 @@ Now the scraper will run automatically every Monday at 9 AM!
 
 ### Q: Do I need to keep the Terminal/Command Prompt window open?
 
-**A**: Yes, while the script is running. You'll see live progress updates. Once it says "✅ Successfully scraped X jobs", you can close it.
+**A**: Yes, while the script is running. Once it displays the export path and exits, you can close the terminal.
 
 ---
 
@@ -1108,8 +1106,7 @@ Run searches **one after another**. If you need multiple searches, wait for one 
        "delay_between_requests": 5
    }
    ```
-4. **Try a VPN** (changes your IP address)
-5. **Don't scrape too often** - once or twice a day is plenty
+4. **Follow the retry guidance** shown by the scraper if LinkedIn sends it
 
 ---
 

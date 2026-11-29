@@ -77,7 +77,7 @@
 
 Scraping jobs: |████████████████████| 25/25 (100%) [0:00:08]
 
-✅ Successfully scraped 25 jobs
+Scraped 25 jobs
 ✅ CSV saved to: ~/Downloads/job_results/linkedin_jobs_Data_Analyst_New_York_2026-02-05.csv
 ```
 
@@ -273,6 +273,17 @@ You'll be asked for:
 4. **Experience Level**: Internship, Entry, Mid-Senior, etc.
 5. **Export Format**: CSV only or CSV + JSON
 
+### Unattended Mode
+
+```bash
+python linkedin_job_scraper.py --auto --title "Python Developer" --location "Bangalore" --num-jobs 25
+```
+
+`--title` is required. Location, job count, and JSON export default to their settings in
+`config.json`. Run `python linkedin_job_scraper.py --help` to see all options. The
+process exits with a nonzero status for detected access blocks, connection errors,
+and failed exports.
+
 ### Example Session
 
 ```
@@ -293,12 +304,9 @@ You'll be asked for:
 
 🚀 Start scraping? (y/n): y
 
-🌐 Checking internet connection...
-✅ Internet connection OK
-
 Scraping jobs: |████████████████████| 100/100 (100%) [0:00:12<0:00:00]
 
-✅ Successfully scraped 100 jobs
+Scraped 100 jobs
 ✅ CSV saved to: /Users/username/Downloads/job_results/linkedin_jobs_Python_Developer_Bangalore_2025-02-03_14-30-45.csv
 ✅ Execution time: 0 min 12 sec
 ```
@@ -334,7 +342,7 @@ Edit `config.json` to customize the scraper:
 | `max_jobs_limit` | `500` | Maximum jobs allowed per session |
 | `output_folder` | `"job_results"` | Folder name for output files |
 | `delay_between_requests` | `2.5` | Seconds to wait between requests |
-| `max_retries` | `3` | Number of retry attempts on failure |
+| `max_retries` | `3` | Maximum HTTP attempts per page fetch |
 | `timeout_seconds` | `30` | HTTP request timeout |
 | `save_to_downloads` | `true` | Save to Downloads folder (false = script folder) |
 | `export_json` | `false` | Also export JSON by default |
@@ -349,6 +357,7 @@ Edit `config.json` to customize the scraper:
 - **Location**: `Downloads/job_results/` (or configured folder)
 - **Filename**: `linkedin_jobs_{title}_{location}_{timestamp}.csv`
 - **Encoding**: UTF-8 with BOM (Excel-compatible)
+- Fields that could be interpreted as formulas are prefixed with `[text] `. JSON preserves the original scraped values.
 
 ### CSV Columns
 
@@ -427,7 +436,6 @@ pip install --upgrade certifi
      "delay_between_requests": 5
    }
    ```
-3. Use a VPN
 
 ---
 

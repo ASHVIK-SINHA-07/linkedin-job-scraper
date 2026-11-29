@@ -28,6 +28,8 @@ and use responsible scraping practices (rate limiting, reasonable request volume
 
 from __future__ import annotations
 
+import argparse
+import csv
 import sys
 import os
 import json
@@ -36,10 +38,12 @@ import time
 import logging
 import platform
 import ssl
-import socket
+import unicodedata
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple, Any
+from tempfile import NamedTemporaryFile
+from typing import Any, Dict, Iterator, List, Optional, TextIO, Tuple
 from urllib.parse import quote_plus
 
 # =============================================================================
@@ -221,10 +225,12 @@ class Config:
             try:
                 with open(self.config_path, 'r', encoding='utf-8') as f:
                     user_config = json.load(f)
+                if not isinstance(user_config, dict):
+                    raise ValueError("Expected a JSON object.")
                 # Merge with defaults (user config overrides defaults)
                 config = {**self.DEFAULT_CONFIG, **user_config}
                 return config
-            except json.JSONDecodeError as e:
+            except ValueError as e:
                 print(f"⚠️  Error reading config.json: {e}")
                 print("   Using default configuration.")
                 return self.DEFAULT_CONFIG.copy()
@@ -472,30 +478,6 @@ class NetworkManager:
         if SSL_CERT_FILE:
             self.session.verify = SSL_CERT_FILE
     
-    def check_internet_connection(self) -> bool:
-        """
-        Check if there's an active internet connection.
-        
-        Returns:
-            bool: True if connected, False otherwise
-        """
-        try:
-            # Try to connect to multiple reliable hosts
-            hosts = [
-                ("8.8.8.8", 53),      # Google DNS
-                ("1.1.1.1", 53),       # Cloudflare DNS
-                ("208.67.222.222", 53) # OpenDNS
-            ]
-            for host, port in hosts:
-                try:
-                    socket.create_connection((host, port), timeout=3)
-                    return True
-                except (socket.timeout, socket.error):
-                    continue
-            return False
-        except Exception:
-            return False
-    
     def fetch_page(self, url: str, params: Dict[str, Any]) -> Optional[str]:
         """
         Fetch a page with proper error handling and retries.
@@ -521,61 +503,45 @@ class NetworkManager:
                     self.logger.warning(f"Received status code: {response.status_code}")
                     return None
                     
-            except requests.exceptions.Timeout:
+            except requests.exceptions.Timeout as e:
                 self.logger.warning(f"Request timed out (attempt {attempt + 1}/{max_retries})")
-                if attempt < max_retries - 1:
-                    time.sleep(2)
-                continue
-                
-            except requests.exceptions.ConnectionError:
-                self.logger.error("Connection error - no internet or DNS failure")
-                if not self.check_internet_connection():
-                    raise ConnectionError(
-                        "No internet connection detected.\n"
-                        "Please check your network connection and try again."
-                    )
-                if attempt < max_retries - 1:
-                    time.sleep(2)
-                continue
-                
-            except requests.exceptions.HTTPError as e:
-                status_code = e.response.status_code if e.response else None
-                if status_code == 429:
-                    self.logger.error("Rate limited by LinkedIn (429)")
-                    raise RateLimitError(
-                        "LinkedIn has rate-limited your requests.\n"
-                        "Please wait 5-10 minutes before trying again.\n"
-                        "Tip: Reduce the number of jobs or increase delay between requests."
-                    )
-                elif status_code == 403:
-                    self.logger.error("Access forbidden by LinkedIn (403)")
-                    raise AccessBlockedError(
-                        "LinkedIn has blocked your request (403 Forbidden).\n"
-                        "This may be due to:\n"
-                        "  • Too many requests in a short time\n"
-                        "  • Your IP has been temporarily blocked\n"
-                        "Try again later or use a VPN."
-                    )
-                else:
-                    self.logger.error(f"HTTP Error: {e}")
-                    if attempt < max_retries - 1:
-                        time.sleep(2)
-                    continue
-                    
+                if attempt == max_retries - 1:
+                    raise ConnectionError("The HTTPS request to LinkedIn timed out.") from e
             except requests.exceptions.SSLError as e:
                 self.logger.error(f"SSL Error: {e}")
                 raise SSLError(
-                    "SSL Certificate verification failed.\n"
-                    "This can happen on macOS. Try:\n"
-                    "  1. Run: pip install --upgrade certifi\n"
-                    "  2. Run: /Applications/Python 3.x/Install Certificates.command"
-                )
-                
+                    "Could not establish a verified HTTPS connection to LinkedIn.\n"
+                    "Check your certificate bundle and any HTTPS proxy settings."
+                ) from e
+            except requests.exceptions.ConnectionError as e:
+                self.logger.error(f"Connection to LinkedIn failed: {e}")
+                if attempt == max_retries - 1:
+                    raise ConnectionError(
+                        "Could not connect to LinkedIn. Check your network and proxy settings."
+                    ) from e
+            except requests.exceptions.HTTPError as e:
+                status_code = e.response.status_code if e.response is not None else None
+                if status_code == 429:
+                    self.logger.error("Rate limited by LinkedIn (429)")
+                    retry_after = e.response.headers.get("Retry-After")
+                    retry_message = (
+                        f"LinkedIn sent a Retry-After value of {retry_after}."
+                        if retry_after else "Wait before trying again."
+                    )
+                    raise RateLimitError(
+                        f"LinkedIn has rate-limited your requests (429).\n{retry_message}"
+                    ) from e
+                if status_code == 403:
+                    self.logger.error("Access forbidden by LinkedIn (403)")
+                    raise AccessBlockedError(
+                        "LinkedIn refused the request (403 Forbidden)."
+                    ) from e
+                self.logger.error(f"HTTP Error: {e}")
             except requests.exceptions.RequestException as e:
                 self.logger.error(f"Request failed: {e}")
-                if attempt < max_retries - 1:
-                    time.sleep(2)
-                continue
+
+            if attempt < max_retries - 1:
+                time.sleep(2)
         
         return None
 
@@ -611,6 +577,13 @@ class InputValidationError(ScraperError):
 
 BASE_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
 JOBS_PER_PAGE = 25
+CSV_COLUMNS = {
+    "job_title": "Job Title",
+    "company": "Company",
+    "location": "Location",
+    "url": "URL",
+    "posted_date": "Posted Date",
+}
 
 EXPERIENCE_LEVELS = {
     "internship": "1",
@@ -620,6 +593,29 @@ EXPERIENCE_LEVELS = {
     "director": "5",
     "executive": "6"
 }
+
+
+def spreadsheet_safe_text(value: str) -> str:
+    """Keep formula-like CSV values as literal text when opened in a spreadsheet."""
+    normalized = unicodedata.normalize("NFKC", value).lstrip(" ")
+    if normalized.startswith(("\t", "\r", "\n", "=", "+", "-", "@")):
+        return f"[text] {value}"
+    return value
+
+
+@contextmanager
+def atomic_export(path: Path, encoding: str) -> Iterator[TextIO]:
+    """Replace the destination only after the export has been written successfully."""
+    temporary = NamedTemporaryFile(
+        mode="w", encoding=encoding, newline="", dir=path.parent, delete=False
+    )
+    temporary_path = Path(temporary.name)
+    try:
+        with temporary:
+            yield temporary
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 # =============================================================================
@@ -783,19 +779,6 @@ class LinkedInJobScraper:
         cleaned = ' '.join(text.split())
         return cleaned.strip() if cleaned else "N/A"
     
-    def _deduplicate_jobs(self, jobs: List[Dict[str, str]]) -> List[Dict[str, str]]:
-        """Remove duplicate job listings."""
-        seen_urls = set()
-        unique_jobs = []
-        
-        for job in jobs:
-            url = job.get('url', '')
-            if url and url not in seen_urls:
-                seen_urls.add(url)
-                unique_jobs.append(job)
-        
-        return unique_jobs
-    
     def scrape(
         self,
         job_title: str,
@@ -817,14 +800,13 @@ class LinkedInJobScraper:
         """
         self.logger.info(f"Starting scrape: '{job_title}' in '{location}', target: {num_jobs}")
         
+        self.jobs = []
         all_jobs = []
+        seen_urls = set()
         start = 0
-        consecutive_empty = 0
-        max_consecutive_empty = 3
+        pages_without_new_jobs = 0
+        failed_fetches = 0
         delay = self.config.get('delay_between_requests', 2.5)
-        
-        # Calculate estimated pages
-        estimated_pages = (num_jobs + JOBS_PER_PAGE - 1) // JOBS_PER_PAGE
         
         # Create progress bar
         use_progress_bar = self.config.get('show_progress_bar', True)
@@ -847,32 +829,38 @@ class LinkedInJobScraper:
                 html_content = self.fetch_job_page(job_title, location, start, experience_level)
                 
                 if html_content is None:
-                    consecutive_empty += 1
-                    if consecutive_empty >= max_consecutive_empty:
-                        self.logger.warning(f"Stopping: {max_consecutive_empty} consecutive failed requests")
+                    failed_fetches += 1
+                    if failed_fetches == 3:
+                        self.logger.warning("Stopping after three consecutive failed page fetches")
                         break
                     time.sleep(delay * 2)
                     continue
+                failed_fetches = 0
                 
                 # Parse jobs
                 if use_progress_bar:
                     pbar.set_description("Parsing jobs")
                 
-                page_jobs = self.parse_jobs(html_content)
-                
-                if not page_jobs:
-                    consecutive_empty += 1
-                    if consecutive_empty >= max_consecutive_empty:
-                        self.logger.info("No more jobs found")
-                        break
-                else:
-                    consecutive_empty = 0
-                    all_jobs.extend(page_jobs)
-                    
+                previous_count = len(all_jobs)
+                for job in self.parse_jobs(html_content):
+                    url = job['url']
+                    if url not in seen_urls:
+                        seen_urls.add(url)
+                        all_jobs.append(job)
+                        if len(all_jobs) == num_jobs:
+                            break
+
+                added = len(all_jobs) - previous_count
+                if added:
+                    pages_without_new_jobs = 0
                     if use_progress_bar:
-                        pbar.update(len(page_jobs))
-                    
-                    self.logger.info(f"Found {len(page_jobs)} jobs on page {(start // JOBS_PER_PAGE) + 1}")
+                        pbar.update(added)
+                    self.logger.info(f"Found {added} new jobs on page {(start // JOBS_PER_PAGE) + 1}")
+                else:
+                    pages_without_new_jobs += 1
+                    if pages_without_new_jobs == 3:
+                        self.logger.info("Stopping after three pages with no new jobs")
+                        break
                 
                 start += JOBS_PER_PAGE
                 
@@ -887,16 +875,6 @@ class LinkedInJobScraper:
         finally:
             if use_progress_bar:
                 pbar.close()
-        
-        # Deduplicate
-        original_count = len(all_jobs)
-        all_jobs = self._deduplicate_jobs(all_jobs)
-        if len(all_jobs) < original_count:
-            self.logger.info(f"Removed {original_count - len(all_jobs)} duplicates")
-        
-        # Trim to requested number
-        if len(all_jobs) > num_jobs:
-            all_jobs = all_jobs[:num_jobs]
         
         self.jobs = all_jobs
         self.logger.info(f"Scraping complete: {len(all_jobs)} jobs found")
@@ -920,32 +898,35 @@ class LinkedInJobScraper:
         
         filename = PathManager.generate_output_filename(job_title, location, "csv")
         filepath = self.output_dir / filename
-        
+
         try:
-            df = pd.DataFrame(self.jobs)
-            df.columns = ['Job Title', 'Company', 'Location', 'URL', 'Posted Date']
-            
+            rows = [
+                {label: spreadsheet_safe_text(job[key]) for key, label in CSV_COLUMNS.items()}
+                for job in self.jobs
+            ]
+            df = pd.DataFrame(rows)
             # Use utf-8-sig for Excel compatibility on Windows
-            df.to_csv(filepath, index=False, encoding='utf-8-sig')
+            with atomic_export(filepath, 'utf-8-sig') as output:
+                df.to_csv(output, index=False, quoting=csv.QUOTE_ALL)
             
             self.logger.info(f"CSV exported: {filepath}")
             return filepath
             
         except PermissionError:
             self.logger.error(f"Permission denied writing to: {filepath}")
-            print(f"\n❌ Permission Error: Cannot write to {filepath}")
-            print("   Try running the script as administrator or choose a different output folder.")
-            
-            # Try fallback to current directory
             fallback_path = Path.cwd() / filename
+            if fallback_path == filepath:
+                return None
             try:
-                df.to_csv(fallback_path, index=False, encoding='utf-8-sig')
+                with atomic_export(fallback_path, 'utf-8-sig') as output:
+                    df.to_csv(output, index=False, quoting=csv.QUOTE_ALL)
                 self.logger.info(f"CSV exported to fallback: {fallback_path}")
                 return fallback_path
-            except Exception:
+            except OSError as e:
+                self.logger.error(f"Error exporting CSV to {fallback_path}: {e}")
                 return None
                 
-        except Exception as e:
+        except (OSError, KeyError, TypeError, ValueError) as e:
             self.logger.error(f"Error exporting CSV: {e}")
             return None
     
@@ -968,7 +949,7 @@ class LinkedInJobScraper:
         filepath = self.output_dir / filename
         
         try:
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with atomic_export(filepath, 'utf-8') as f:
                 json.dump(self.jobs, f, indent=2, ensure_ascii=False)
             
             self.logger.info(f"JSON exported: {filepath}")
@@ -1008,13 +989,14 @@ class LinkedInJobScraper:
 # USER INPUT HANDLING
 # =============================================================================
 
-def validate_job_count(value: str, max_limit: int = 500) -> int:
+def validate_job_count(value: str, max_limit: int = 500, default: int = 50) -> int:
     """
     Validate and convert job count input.
     
     Args:
         value: User input string
         max_limit: Maximum allowed jobs
+        default: Job count used for blank input
         
     Returns:
         int: Validated job count
@@ -1022,9 +1004,10 @@ def validate_job_count(value: str, max_limit: int = 500) -> int:
     Raises:
         InputValidationError: If input is invalid
     """
-    if not value.strip():
-        return 50  # Default
-    
+    if type(max_limit) is not int or max_limit < 1:
+        raise InputValidationError("Set max_jobs_limit in config.json to a positive integer.")
+
+    value = value.strip() or str(default)
     try:
         num = int(value)
     except ValueError:
@@ -1079,11 +1062,13 @@ def get_user_input(config: Config) -> Tuple[str, str, int, Optional[str], bool]:
     # Get number of jobs
     default_num = config.get('default_num_jobs', 50)
     max_limit = config.get('max_jobs_limit', 500)
+    if type(max_limit) is not int or max_limit < 1:
+        raise InputValidationError("Set max_jobs_limit in config.json to a positive integer.")
     
     while True:
         num_input = input(f"🔢 How many jobs? (default: {default_num}, max: {max_limit}): ").strip()
         try:
-            num_jobs = validate_job_count(num_input, max_limit)
+            num_jobs = validate_job_count(num_input, max_limit, default_num)
             break
         except InputValidationError as e:
             print(f"⚠️  {e}")
@@ -1135,8 +1120,27 @@ def estimate_time(num_jobs: int, delay: float) -> str:
 # MAIN EXECUTION
 # =============================================================================
 
-def main():
+def main(argv: Optional[List[str]] = None) -> int:
     """Main execution function."""
+    parser = argparse.ArgumentParser(description="Search for LinkedIn job listings and export the results.")
+    parser.add_argument('--auto', action='store_true', help="Run without prompts or confirmation.")
+    parser.add_argument('--title', help="Job title or search keywords (required with --auto).")
+    parser.add_argument('--location', help="Search location (defaults to config.json).")
+    parser.add_argument('--num-jobs', help="Number of unique jobs to collect (defaults to config.json).")
+    parser.add_argument('--experience', choices=EXPERIENCE_LEVELS, help="Filter by experience level.")
+    json_options = parser.add_mutually_exclusive_group()
+    json_options.add_argument('--json', dest='export_json', action='store_true', help="Also export JSON.")
+    json_options.add_argument('--no-json', dest='export_json', action='store_false', help="Export CSV only.")
+    parser.set_defaults(export_json=None)
+    args = parser.parse_args(argv)
+    if args.auto:
+        if not args.title or not args.title.strip():
+            parser.error("--auto requires a nonempty --title")
+    elif any(value is not None for value in (
+        args.title, args.location, args.num_jobs, args.experience, args.export_json
+    )):
+        parser.error("Search and export options require --auto")
+
     print("\n" + "=" * 60)
     print(f"🖥️  Platform: {platform.system()} {platform.release()}")
     print(f"🐍 Python: {platform.python_version()}")
@@ -1146,30 +1150,30 @@ def main():
         # Load configuration
         config = Config()
         
-        # Get user input
-        job_title, location, num_jobs, experience_level, export_json = get_user_input(config)
+        if args.auto:
+            job_title = args.title.strip()
+            location = (args.location or '').strip() or config.get('default_location')
+            num_jobs = validate_job_count(
+                args.num_jobs or '', config.get('max_jobs_limit'), config.get('default_num_jobs')
+            )
+            experience_level = args.experience
+            export_json = config.get('export_json') if args.export_json is None else args.export_json
+        else:
+            job_title, location, num_jobs, experience_level, export_json = get_user_input(config)
         
         # Estimate time
         delay = config.get('delay_between_requests', 2.5)
         est_time = estimate_time(num_jobs, delay)
         print(f"\n⏱️  Estimated time: {est_time}")
         
-        # Confirm
-        confirm = input("\n🚀 Start scraping? (y/n): ").strip().lower()
-        if confirm != 'y':
-            print("❌ Scraping cancelled.")
-            return
+        if not args.auto:
+            confirm = input("\n🚀 Start scraping? (y/n): ").strip().lower()
+            if confirm != 'y':
+                print("❌ Scraping cancelled.")
+                return 0
         
         # Initialize scraper
         scraper = LinkedInJobScraper(config)
-        
-        # Check internet connection
-        print("\n🌐 Checking internet connection...")
-        if not scraper.network.check_internet_connection():
-            print("❌ No internet connection detected.")
-            print("   Please check your network and try again.")
-            return
-        print("✅ Internet connection OK\n")
         
         # Start scraping
         jobs = scraper.scrape(job_title, location, num_jobs, experience_level)
@@ -1190,7 +1194,7 @@ def main():
             print("\n" + "=" * 60)
             print("                    📊 SUMMARY")
             print("=" * 60)
-            print(f"\n✅ Successfully scraped {len(jobs)} jobs")
+            print(f"\nScraped {len(jobs)} jobs")
             if csv_path:
                 print(f"✅ CSV saved to: {csv_path}")
             if json_path:
@@ -1200,6 +1204,13 @@ def main():
             
             if config.get('log_to_file', True):
                 print(f"\n📝 Log file saved to: {scraper.logger.log_file}")
+
+            if csv_path is None:
+                print(f"❌ Could not save the CSV export for {scraper.output_dir}.", file=sys.stderr)
+            if export_json and json_path is None:
+                print(f"❌ Could not save the JSON export for {scraper.output_dir}.", file=sys.stderr)
+            if csv_path is None or (export_json and json_path is None):
+                return 1
             
         else:
             print("\n⚠️  No jobs were found. This could be because:")
@@ -1210,24 +1221,30 @@ def main():
         
         print("\n👋 Thank you for using LinkedIn Job Scraper!")
         print("=" * 60 + "\n")
+        return 0
         
     except KeyboardInterrupt:
-        print("\n\n❌ Scraping interrupted by user.")
+        print("\n\n❌ Scraping interrupted by user.", file=sys.stderr)
+        return 130
+    except EOFError:
+        print("❌ No interactive input available. Use --auto --title for unattended runs.", file=sys.stderr)
+        return 2
         
     except RateLimitError as e:
-        print(f"\n🚫 Rate Limit Error:\n{e}")
+        print(f"\n🚫 Rate Limit Error:\n{e}", file=sys.stderr)
         
     except AccessBlockedError as e:
-        print(f"\n🚫 Access Blocked:\n{e}")
+        print(f"\n🚫 Access Blocked:\n{e}", file=sys.stderr)
         
     except ConnectionError as e:
-        print(f"\n🔌 Connection Error:\n{e}")
+        print(f"\n🔌 Connection Error:\n{e}", file=sys.stderr)
         
     except SSLError as e:
-        print(f"\n🔒 SSL Error:\n{e}")
+        print(f"\n🔒 SSL Error:\n{e}", file=sys.stderr)
         
     except InputValidationError as e:
-        print(f"\n⚠️  Input Error:\n{e}")
+        print(f"\n⚠️  Input Error:\n{e}", file=sys.stderr)
+        return 2
         
     except Exception as e:
         print(f"\n❌ An unexpected error occurred: {e}")
@@ -1236,7 +1253,8 @@ def main():
         print("   • That LinkedIn hasn't changed their website structure")
         print("   • The config.json file is valid JSON")
         raise
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
