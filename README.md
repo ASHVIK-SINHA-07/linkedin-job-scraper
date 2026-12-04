@@ -1,4 +1,4 @@
--> LinkedIn Job Scraper v2.0
+# LinkedIn Job Scraper v2.0
 
 <!-- 🔍 **Automate your job search on LinkedIn** - Extract job listings and export to CSV in minutes.
 
@@ -37,10 +37,13 @@
   - [macOS (Intel & Apple Silicon)](#macos-intel--apple-silicon)
   - [Linux (Ubuntu/Debian)](#linux-ubuntudebian)
 - [Usage](#-usage)
+  - [Interactive Mode](#interactive-mode)
+  - [Unattended Mode](#unattended-mode)
 - [Configuration](#-configuration)
 - [Output Files](#-output-files)
 - [Common Issues & Fixes](#-common-issues--fixes)
 - [FAQ](#-faq)
+- [Contributing](#-contributing)
 - [Disclaimer](#-disclaimer)
 
 ---
@@ -52,17 +55,18 @@
 | 🌐 **Cross-Platform** | Works on Windows, macOS (Intel & M1/M2), and Linux |
 | 📊 **Progress Bar** | Visual progress with estimated time remaining |
 | ⚙️ **Configurable** | Edit `config.json` to customize behavior |
-| 🔄 **Auto-Retry** | Automatic retries on network failures |
+| 🔄 **Auto-Retry** | Retries transient request failures and stops immediately on HTTP 403 or 429 |
+| ⏰ **Unattended Mode** | Run a search from the command line without prompts |
 | 📝 **Logging** | Detailed logs saved to file |
 | 🛡️ **Error Handling** | Clear error messages with fix suggestions |
 | 🎯 **Experience Filter** | Filter by internship, entry, mid-senior, etc. |
-| 📁 **Multiple Exports** | Save as CSV and/or JSON |
+| 📁 **Multiple Exports** | Save as CSV with optional JSON |
 | 🔒 **Rate Limiting** | Respectful scraping with configurable delays |
 
 ---
 ## 🎥 Demo
 
-### Terminal Output
+### Terminal Output Excerpt
 ```
 ============================================================
          🔗 LinkedIn Job Scraper v2.0
@@ -78,7 +82,7 @@
 Scraping jobs: |████████████████████| 25/25 (100%) [0:00:08]
 
 Scraped 25 jobs
-✅ CSV saved to: ~/Downloads/job_results/linkedin_jobs_Data_Analyst_New_York_2026-02-05.csv
+✅ CSV saved to: ~/Downloads/job_results/linkedin_jobs_Data Analyst_New York_2026-02-05_09-30-00.csv
 ```
 
 ### Sample Output (CSV)
@@ -269,20 +273,27 @@ python linkedin_job_scraper.py
 You'll be asked for:
 1. **Job Title**: e.g., "Python Developer", "Data Scientist"
 2. **Location**: e.g., "Bangalore, India", "New York, USA"
-3. **Number of Jobs**: How many job listings to scrape (1-500)
+3. **Number of Jobs**: Target number of unique listings. Press Enter to use the configured default, which is 50 with a maximum of 500 in the supplied configuration.
 4. **Experience Level**: Internship, Entry, Mid-Senior, etc.
 5. **Export Format**: CSV only or CSV + JSON
 
 ### Unattended Mode
 
 ```bash
-python linkedin_job_scraper.py --auto --title "Python Developer" --location "Bangalore" --num-jobs 25
+python linkedin_job_scraper.py --auto --title "Python Developer" --location "Bangalore" --num-jobs 25 --experience entry --json
 ```
 
-`--title` is required. Location, job count, and JSON export default to their settings in
-`config.json`. Run `python linkedin_job_scraper.py --help` to see all options. The
-process exits with a nonzero status for detected access blocks, connection errors,
-and failed exports.
+`--auto` skips prompts and confirmation. It requires a nonempty `--title`.
+Location, job count, and JSON export default to `config.json`. Use `--json` or
+`--no-json` to override the export setting. Omit `--experience` to search all
+experience levels. Run `python linkedin_job_scraper.py --help` for the full list
+of options.
+
+The process returns exit code `1` for access blocks, rate limits, connection or
+TLS errors, or failed exports. Invalid CLI input returns `2`. An empty search
+can exit successfully without producing files. See the
+[scheduling guide](CLIENT_SETUP_GUIDE.md#scheduling-automatic-runs) for Task
+Scheduler, cron, and Automator examples.
 
 ### Example Session
 
@@ -307,7 +318,7 @@ and failed exports.
 Scraping jobs: |████████████████████| 100/100 (100%) [0:00:12<0:00:00]
 
 Scraped 100 jobs
-✅ CSV saved to: /Users/username/Downloads/job_results/linkedin_jobs_Python_Developer_Bangalore_2025-02-03_14-30-45.csv
+✅ CSV saved to: /Users/username/Downloads/job_results/linkedin_jobs_Python Developer_Bangalore_2025-02-03_14-30-45.csv
 ✅ Execution time: 0 min 12 sec
 ```
 
@@ -373,6 +384,9 @@ Edit `config.json` to customize the scraper:
 - Same data in JSON format
 - Useful for programmatic processing
 
+CSV and JSON files are published only after their contents have been written.
+If an export fails, the CLI reports it to stderr and exits with a nonzero status.
+
 ### Log File
 - **Location**: Same as output folder
 - **Filename**: `scraper_log_{timestamp}.txt`
@@ -420,33 +434,22 @@ pip install --upgrade certifi
      "output_folder": "output"
    }
    ```
-2. Or run as administrator (Windows) / with sudo (Linux)
+2. Choose an output folder your account can write to.
 
 ---
 
 ### ❌ LinkedIn blocked the request (403 Forbidden)
 
-**Cause**: Too many requests or IP blocked
-
-**Fix**:
-1. Wait 5-10 minutes before trying again
-2. Increase delay in `config.json`:
-   ```json
-   {
-     "delay_between_requests": 5
-   }
-   ```
+LinkedIn refused the request. The scraper stops immediately and reports the
+error.
 
 ---
 
 ### ❌ Rate limited (429 Error)
 
-**Cause**: Too many requests too quickly
-
-**Fix**:
-1. Wait 10-15 minutes
-2. Reduce number of jobs per session
-3. Increase `delay_between_requests` to 5 seconds
+The scraper stops immediately. Follow LinkedIn’s `Retry-After` guidance when
+the error includes it. For future runs, request fewer jobs or increase
+`delay_between_requests`.
 
 ---
 
@@ -491,7 +494,9 @@ A: This script scrapes publicly available job listings from LinkedIn's guest job
 
 ### Q: How many jobs can I scrape?
 
-A: The default limit is 500 jobs per session. You can change `max_jobs_limit` in `config.json`, but be respectful of LinkedIn's servers.
+A: The default target is 50 unique listings, with a configured maximum of 500.
+You may receive fewer results if the search runs out of new listings or LinkedIn
+limits access.
 
 ### Q: Why are some fields "N/A"?
 
@@ -530,7 +535,11 @@ MIT License - Use freely, but respect LinkedIn's terms of service.
 Contributions welcome! Please:
 1. Fork the repository
 2. Create a feature branch
-3. Submit a pull request
+3. Run `python -m unittest discover -s tests -v`
+4. Submit a pull request
+
+The tests use mocked HTTP responses and run on Linux, macOS, and Windows through
+[GitHub Actions](.github/workflows/tests.yml).
 
 ---
 
